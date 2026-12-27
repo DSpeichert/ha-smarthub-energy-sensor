@@ -11,6 +11,7 @@ CONF_HOST = "host"
 CONF_POLL_INTERVAL = "poll_interval"
 CONF_TIMEZONE = "timezone"
 CONF_MFA_TOTP = "mfa_totp"
+CONF_HISTORY_START = "history_start"
 
 # Default values
 DEFAULT_POLL_INTERVAL = 360  # 6 hour in minutes
@@ -22,7 +23,9 @@ DEFAULT_TIMEOUT = 30  # seconds
 MAX_RETRIES = 6
 RETRY_DELAY = 5  # seconds
 SESSION_TIMEOUT = 300  # 5 minutes - force session refresh
-HISTORICAL_IMPORT_DAYS = 90 # number of days for initial import
+HISTORICAL_IMPORT_DAYS = 90 # number of days for initial import, unless a start date is set
+HOURLY_REQUEST_DAYS = 30 # longest period to request at once during the initial import
+DAILY_REQUEST_DAYS = 90
 
 # Sensor constants
 ENERGY_SENSOR_KEY = "current_energy_usage"

@@ -9,12 +9,14 @@
           "account_id": "Account ID",
           "host": "SmartHub Host",
           "timezone": "Timezone for power company",
-          "mfa_totp": "MFA TOTP Seed"
+          "mfa_totp": "MFA TOTP Seed",
+          "history_start": "First day to import"
         },
-        "data_description" : {
+        "data_description": {
           "host": "e.g XXXXXX.smarthub.coop",
           "timezone": "Timezone for power company",
-          "mfa_totp": "MFA TOTP Seed - only required if using MFA"
+          "mfa_totp": "MFA TOTP Seed - only required if using MFA",
+          "history_start": "Only used for usage that has no history in Home Assistant yet. Defaults to 90 days ago. A long period can take several minutes to import."
         }
       }
     },
@@ -22,7 +24,8 @@
       "cannot_connect": "Failed to connect to SmartHub. Please check your host and network connection.",
       "invalid_auth": "Invalid credentials. Please check your email and password.",
       "invalid_input": "Invalid input provided. Please check all fields.",
-      "unknown": "Unexpected error occurred. Please check the logs."
+      "unknown": "Unexpected error occurred. Please check the logs.",
+      "future_history_start": "The first day to import cannot be in the future."
     },
     "abort": {
       "already_configured": "SmartHub integration is already configured for this account and host."

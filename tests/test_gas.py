@@ -81,7 +81,7 @@ def coordinator(hass, location, points, unit, timezone):
     """A coordinator on a real API client whose network calls are replaced."""
     api = SmartHubAPI("a@example.com", "x", "123456", timezone, "", "test.smarthub.coop")
 
-    async def get_energy_data(location, aggregation, start_datetime=None, industry="ELECTRIC"):
+    async def get_energy_data(location, aggregation, start_datetime=None, industry="ELECTRIC", end_datetime=None):
         found = points[(industry, aggregation.value)]
         if isinstance(found, Exception):
             raise found
@@ -167,8 +167,9 @@ async def test_gas_problem_keeps_last_value_and_electricity(coordinator, points,
     assert coordinator.data["11111"][GAS_SENSOR_KEY]["value"] == 13
 
 
-async def test_daily_zeros_for_hourly_request_are_skipped(hass, coordinator, points):
+async def test_daily_zeros_for_hourly_request_are_skipped(hass, coordinator, points, monkeypatch):
     """A sparse answer to an hourly request does not lower the running total."""
+    monkeypatch.setattr("custom_components.smarthub.sensor.RETRY_DELAY", 0)
     await coordinator.async_refresh()
     await async_wait_recording_done(hass)
     points[("GAS", "HOURLY")] = [(START, 0), (START + DAY, 0), (START + 2 * DAY, 0)]

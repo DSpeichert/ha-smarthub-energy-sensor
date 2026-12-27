@@ -4,6 +4,7 @@ from homeassistant import config_entries
 from .const import (
   DOMAIN,
   DEFAULT_POLL_INTERVAL,
+  HISTORICAL_IMPORT_DAYS,
   CONF_EMAIL,
   CONF_PASSWORD,
   CONF_ACCOUNT_ID,
@@ -12,6 +13,7 @@ from .const import (
   CONF_POLL_INTERVAL,
   CONF_TIMEZONE,
   CONF_MFA_TOTP,
+  CONF_HISTORY_START,
   MIN_POLL_INTERVAL,
   MAX_POLL_INTERVAL
 )
@@ -20,9 +22,11 @@ from .exceptions import SmartHubAuthenticationError, SmartHubConnectionError
 
 from typing import Any
 from types import MappingProxyType
+from datetime import date, timedelta
 import zoneinfo
 import logging
 from homeassistant.helpers.selector import (
+    DateSelector,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -45,7 +49,10 @@ class SmartHubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             try:
-                await self._validate_input(user_input)
+                if date.fromisoformat(user_input.get(CONF_HISTORY_START) or "1970-01-01") > date.today():
+                    errors[CONF_HISTORY_START] = "future_history_start"
+                else:
+                    await self._validate_input(user_input)
             except SmartHubAuthenticationError:
                 errors["base"] = "invalid_auth"
             except SmartHubConnectionError:
@@ -53,7 +60,7 @@ class SmartHubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.exception("Unexpected exception")
                 errors["base"] = "unknown"
-            else:
+            if not errors:
                 if self.source == config_entries.SOURCE_RECONFIGURE:
                     return self.async_update_reload_and_abort(
                         self._get_reconfigure_entry(), data_updates=user_input
@@ -64,8 +71,12 @@ class SmartHubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data=user_input,
                 )
 
-        schema_values: dict[str, Any] | MappingProxyType[str, Any] = {}
-        if self.source == config_entries.SOURCE_RECONFIGURE:
+        schema_values: dict[str, Any] | MappingProxyType[str, Any] = {
+            CONF_HISTORY_START: (date.today() - timedelta(days=HISTORICAL_IMPORT_DAYS)).isoformat()
+        }
+        if user_input is not None:
+            schema_values = user_input
+        elif self.source == config_entries.SOURCE_RECONFIGURE:
             schema_values = self._get_reconfigure_entry().data
 
         timezones = await self.hass.async_add_executor_job(
@@ -88,6 +99,7 @@ class SmartHubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                  )
                ),
                vol.Required(CONF_POLL_INTERVAL, default=DEFAULT_POLL_INTERVAL): vol.All(vol.Coerce(int), vol.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL)),
+               vol.Optional(CONF_HISTORY_START): DateSelector(),
             }
         )
 

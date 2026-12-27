@@ -65,11 +65,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         update_interval=timedelta(minutes=config.get("poll_interval", DEFAULT_POLL_INTERVAL)),
         config_entry=entry,
     )
+    # Importing history can take minutes, so it runs in the background once the sensors exist
+    coordinator.import_history = False
     await coordinator.async_config_entry_first_refresh()
+    coordinator.import_history = True
     entry.runtime_data = coordinator
 
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    entry.async_create_background_task(hass, coordinator.async_refresh(), "smarthub history import")
 
     return True
 

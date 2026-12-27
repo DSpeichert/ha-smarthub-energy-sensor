@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+import asyncio
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, Optional
 
@@ -59,7 +60,12 @@ from .const import (
     ATTR_ACCOUNT_ID,
     ATTR_LOCATION_ID,
     LOCATION_KEY,
+    CONF_HISTORY_START,
     HISTORICAL_IMPORT_DAYS,
+    HOURLY_REQUEST_DAYS,
+    DAILY_REQUEST_DAYS,
+    MAX_RETRIES,
+    RETRY_DELAY,
     METER_NAME,
 )
 
@@ -162,6 +168,8 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self.api = api
         self.account_id = config_entry.data.get('account_id','unknown')
+        self.history_start: Optional[str] = config_entry.data.get(CONF_HISTORY_START)
+        self.import_history = True
 
     async def _async_update_data(self) -> Dict[str, Any]:
         """Fetch data from the SmartHub API."""
@@ -178,8 +186,9 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             for location in locations:
               # Because SmartHub provides historical usage/cost with delay of a
               # number of hours we need to insert data into statistics.
-              await self._insert_statistics(location, Aggregation.HOURLY)
-              await self._insert_statistics(location, Aggregation.DAILY)
+              if self.import_history:
+                await self._insert_statistics(location, Aggregation.HOURLY)
+                await self._insert_statistics(location, Aggregation.DAILY)
 
               # Fetch monthly information for entity value
               # The month boundary is local to the utility: a naive datetime.now() uses the
@@ -213,7 +222,7 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
               }
 
             for location in locations:
-              if location.has_gas and location.id in entity_response:
+              if self.import_history and location.has_gas and location.id in entity_response:
                 entity_response[location.id][GAS_SENSOR_KEY] = await self._update_gas(location)
 
             return entity_response
@@ -263,6 +272,65 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             METER_NAME: data.get(METER_NAME),
         }
 
+    async def _fetch_usage(self, location, aggregation: Aggregation, industry: str, start_datetime, end_datetime=None) -> Optional[Dict[str, Any]]:
+        """Return usage for a period, empty if there is none, or None if SmartHub did not finish the report."""
+        for attempt in range(1, MAX_RETRIES + 1):
+            data = await self.api.get_energy_data(
+                location=location,
+                aggregation=aggregation,
+                start_datetime=start_datetime,
+                industry=industry,
+                end_datetime=end_datetime,
+            )
+            if data is None or industry != GAS_INDUSTRY:
+                return data
+
+            data = gas_to_cubic_feet(data) or {}
+            # SmartHub sometimes answers an hourly request with a few daily zeros. Importing
+            # those would lower the running total and show up as a negative day.
+            if aggregation != Aggregation.HOURLY or not is_daily_spaced(data.get("USAGE", [])):
+                return data
+            if attempt < MAX_RETRIES:
+                await asyncio.sleep(RETRY_DELAY)
+
+        _LOGGER.warning("SmartHub returned daily gas readings for an hourly request from %s, skipping them", start_datetime)
+        return {}
+
+    async def _fetch_history(self, location, aggregation: Aggregation, industry: str) -> Optional[Dict[str, Any]]:
+        """Return all usage for the first import, requested in short periods.
+
+        Returns None if any period is not ready. Later updates only look back two days,
+        so importing the rest would leave a gap that is never filled.
+        """
+        now = datetime.now(ZoneInfo(self.api.timezone)).replace(minute=0, second=0, microsecond=0)
+        if self.history_start:
+            first_day = date.fromisoformat(self.history_start)
+            start = now.replace(year=first_day.year, month=first_day.month, day=first_day.day, hour=0)
+        else:
+            start = now.replace(hour=0) - timedelta(days=HISTORICAL_IMPORT_DAYS)
+        step = timedelta(days=HOURLY_REQUEST_DAYS if aggregation == Aggregation.HOURLY else DAILY_REQUEST_DAYS)
+
+        history: Dict[str, Any] = {}
+        while start < now:
+            end = min(start + step, now)
+            data = await self._fetch_usage(location, aggregation, industry, start, end)
+            if data is None:
+                _LOGGER.warning(
+                    "SmartHub did not finish the %s %s report from %s to %s. The first import is tried again at the next update",
+                    industry, aggregation.label, start, end,
+                )
+                return None
+            for key, value in data.items():
+                if key in ("USAGE", "USAGE_RETURN"):
+                    # A period can include the start of the next one, whose own readings are complete
+                    value = [
+                        reading for reading in history.get(key, [])
+                        if not value or reading["reading_time"] < value[0]["reading_time"]
+                    ] + value
+                history[key] = value
+            start = end
+        return history
+
     # https://github.com/tronikos/opower/ was used as a model for how to populate
     # hourly metrics when access to realtime information is not possible via
     # utility dashboards.
@@ -311,20 +379,11 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             return_sum      = 0.0
             last_stats_time = None
 
-            # Initialize with last HISTORICAL_IMPORT_DAYS (usually 90) days of data
-            start_datetime = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=HISTORICAL_IMPORT_DAYS)
-
             # Load read data for use in populating statistics
-            smarthub_data = await self.api.get_energy_data(location=location, aggregation=aggregation, start_datetime=start_datetime, industry=industry)
-            if is_gas:
-              smarthub_data = gas_to_cubic_feet(smarthub_data)
+            smarthub_data = await self._fetch_history(location, aggregation, industry)
 
             if not smarthub_data or not smarthub_data.get("USAGE"):
               _LOGGER.warning("No %s data received from SmartHub API for location %s to populate historical %s stats", industry, location, aggregation.label)
-              return
-
-            if is_gas and aggregation == Aggregation.HOURLY and is_daily_spaced(smarthub_data["USAGE"]):
-              _LOGGER.warning("SmartHub returned daily gas readings for an hourly request, skipping them")
               return
         else:
             _LOGGER.debug("Checking if data migration is needed for %s...", aggregation.label)
@@ -360,19 +419,11 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             start_datetime = start_datetime - timedelta(days=2)
 
             _LOGGER.debug("Fetching %s statistics from %s", aggregation.label, start_datetime)
-            smarthub_data = await self.api.get_energy_data(location=location, start_datetime=start_datetime, aggregation=aggregation, industry=industry)
-            if is_gas:
-              smarthub_data = gas_to_cubic_feet(smarthub_data)
+            smarthub_data = await self._fetch_usage(location, aggregation, industry, start_datetime)
 
             if not smarthub_data or not smarthub_data.get("USAGE"):
               _LOGGER.warning("No data received from SmartHub API for location %s to populate historical %s stats", location, aggregation.label)
               # No new data to record in statatistics
-              return
-
-            # SmartHub sometimes answers an hourly request with a few daily zeros. Importing
-            # those would lower the running total and show up as a negative day.
-            if is_gas and aggregation == Aggregation.HOURLY and is_daily_spaced(smarthub_data["USAGE"]):
-              _LOGGER.warning("SmartHub returned daily gas readings for an hourly request, skipping them")
               return
 
             start = smarthub_data.get("USAGE")[0].get("reading_time")

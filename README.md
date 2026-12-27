@@ -109,6 +109,10 @@ In the Energy dashboard set the Grid Consumption entry to the "usage" statistic,
 - **Unit**: kWh (Kilowatt Hours)
 - **Icon**: Lightning bolt (mdi:lightning-bolt)
 
+## 📅 First import
+
+The first import covers the last 90 days. To go back further, set **First day to import** when adding the integration. It only applies to usage that has no history in Home Assistant yet, and how far back data goes depends on your utility. The import runs in the background and can take several minutes.
+
 ## 🔥 Gas
 
 If a location has a gas meter as well as electricity, its usage is imported too, in cubic feet (ft³). Utilities that report CCF, MCF or m³ are converted; gas reported in other units, such as therms, is skipped with a warning in the log.
