@@ -61,9 +61,13 @@ from .const import (
     ATTR_LOCATION_ID,
     LOCATION_KEY,
     CONF_HISTORY_START,
+    CONF_GAS_UNIT,
+    BILLING_ONLY_KEY,
     HISTORICAL_IMPORT_DAYS,
     HOURLY_REQUEST_DAYS,
     DAILY_REQUEST_DAYS,
+    MONTHLY_REQUEST_DAYS,
+    MONTHLY_LOOKBACK_DAYS,
     MAX_RETRIES,
     RETRY_DELAY,
     METER_NAME,
@@ -81,15 +85,27 @@ GAS_UNIT_TO_CUBIC_FEET = {
 }
 
 
-def gas_to_cubic_feet(data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Convert parsed gas usage to cubic feet, or return None if there is nothing usable."""
+REQUEST_DAYS = {
+    Aggregation.HOURLY: HOURLY_REQUEST_DAYS,
+    Aggregation.DAILY: DAILY_REQUEST_DAYS,
+    Aggregation.MONTHLY: MONTHLY_REQUEST_DAYS,
+}
+
+
+def gas_to_cubic_feet(data: Optional[Dict[str, Any]], configured_unit: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Convert parsed gas usage to cubic feet, or return None if there is nothing usable.
+
+    The configured unit is only used if SmartHub does not name one.
+    """
     if not data or not data.get("USAGE"):
         return None
 
-    unit = str(data.get(UNIT_KEY)).upper()
+    unit = str(data.get(UNIT_KEY) or "UNITS").upper()
+    if unit == "UNITS" and configured_unit:
+        unit = configured_unit
     factor = GAS_UNIT_TO_CUBIC_FEET.get(unit)
     if factor is None:
-        _LOGGER.warning("Gas usage is reported in an unsupported unit, skipping it: %s", unit)
+        _LOGGER.warning("Gas usage is reported in an unsupported unit, skipping it: %s. If this is UNITS, set the gas unit from your bill by reconfiguring SmartHub", unit)
         return None
 
     return {
@@ -169,6 +185,7 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
         self.api = api
         self.account_id = config_entry.data.get('account_id','unknown')
         self.history_start: Optional[str] = config_entry.data.get(CONF_HISTORY_START)
+        self.gas_unit: Optional[str] = config_entry.data.get(CONF_GAS_UNIT)
         self.import_history = True
 
     async def _async_update_data(self) -> Dict[str, Any]:
@@ -247,18 +264,24 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
         """
         previous = ((self.data or {}).get(location.id) or {}).get(GAS_SENSOR_KEY)
         try:
-            await self._insert_statistics(location, Aggregation.HOURLY, GAS_INDUSTRY)
-            await self._insert_statistics(location, Aggregation.DAILY, GAS_INDUSTRY)
-
+            # Start a month early: a new month has no usage until its billing period is available
             first_day_of_current_month = datetime.now(ZoneInfo(self.api.timezone)).replace(
                 day=1, hour=0, minute=0, second=0, microsecond=0
             )
-            data = gas_to_cubic_feet(await self.api.get_energy_data(
+            data = await self.api.get_energy_data(
                 location=location,
-                start_datetime=first_day_of_current_month,
+                start_datetime=(first_day_of_current_month - timedelta(days=1)).replace(day=1),
                 aggregation=Aggregation.MONTHLY,
                 industry=GAS_INDUSTRY,
-            ))
+            )
+            billing_only = bool(data and data.get("USAGE") and data.get(BILLING_ONLY_KEY))
+            data = gas_to_cubic_feet(data, self.gas_unit)
+
+            if not billing_only:
+                await self._insert_statistics(location, Aggregation.HOURLY, GAS_INDUSTRY)
+                await self._insert_statistics(location, Aggregation.DAILY, GAS_INDUSTRY)
+            elif data is not None:
+                await self._insert_statistics(location, Aggregation.MONTHLY, GAS_INDUSTRY)
         except Exception as e:  # noqa: BLE001
             _LOGGER.warning("Could not update gas usage for location %s: %s", location, e)
             return previous
@@ -285,7 +308,13 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             if data is None or industry != GAS_INDUSTRY:
                 return data
 
-            data = gas_to_cubic_feet(data) or {}
+            data = gas_to_cubic_feet(data, self.gas_unit) or {}
+            if aggregation == Aggregation.MONTHLY and data:
+                # Record a billing period when it starts, not on the 1st of the month it is named after
+                data["USAGE"] = [
+                    {**reading, "reading_time": reading.get("period_start", reading["reading_time"]).replace(minute=0, second=0, microsecond=0)}
+                    for reading in data["USAGE"]
+                ]
             # SmartHub sometimes answers an hourly request with a few daily zeros. Importing
             # those would lower the running total and show up as a negative day.
             if aggregation != Aggregation.HOURLY or not is_daily_spaced(data.get("USAGE", [])):
@@ -308,7 +337,7 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             start = now.replace(year=first_day.year, month=first_day.month, day=first_day.day, hour=0)
         else:
             start = now.replace(hour=0) - timedelta(days=HISTORICAL_IMPORT_DAYS)
-        step = timedelta(days=HOURLY_REQUEST_DAYS if aggregation == Aggregation.HOURLY else DAILY_REQUEST_DAYS)
+        step = timedelta(days=REQUEST_DAYS[aggregation])
 
         history: Dict[str, Any] = {}
         while start < now:
@@ -416,7 +445,7 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             start_datetime = datetime.fromtimestamp(last_stat[consumption_statistic_id][0]["start"], tz=timezone.utc)
 
             # always backdate the start_datetime to ensure no gaps in recorded data
-            start_datetime = start_datetime - timedelta(days=2)
+            start_datetime = start_datetime - timedelta(days=MONTHLY_LOOKBACK_DAYS if aggregation == Aggregation.MONTHLY else 2)
 
             _LOGGER.debug("Fetching %s statistics from %s", aggregation.label, start_datetime)
             smarthub_data = await self._fetch_usage(location, aggregation, industry, start_datetime)

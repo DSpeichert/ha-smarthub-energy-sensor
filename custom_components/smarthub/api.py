@@ -25,6 +25,7 @@ from .const import (
     FALLBACK_SERVICES,
     METER_NAME,
     UNIT_KEY,
+    BILLING_ONLY_KEY,
 )
 from .exceptions import (
     SmartHubAuthenticationError,
@@ -216,6 +217,9 @@ class SmartHubAPI:
                 if entry.get("type","") == "USAGE":
                     _LOGGER.debug("Usage: %s", entry)
 
+                    # Some meters are only read for the bill and have no hourly or daily usage
+                    parsed_response[BILLING_ONLY_KEY] = entry.get("hasHourly") is False and entry.get("hasDaily") is False
+
                     meters = entry.get("meters", [])
                     forward_series = ""
                     net_series = ""
@@ -257,6 +261,13 @@ class SmartHubAPI:
                             usage_data = serie.get("data", [])
                             parsed_response["USAGE"] = self.parse_usage_series(usage_data)
                             _LOGGER.debug("Parsed %d items for USAGE history", len(parsed_response["USAGE"]))
+
+                            # Billing periods come with their real start, "x" is only the 1st of the month they are named after
+                            intervals = entry.get("xToOrderedInterval") or {}
+                            for reading in parsed_response["USAGE"]:
+                              period_start = ((intervals.get(str(reading["raw_timestamp"])) or {}).get("interval") or {}).get("start")
+                              if period_start:
+                                reading["period_start"] = datetime.fromtimestamp(period_start / 1000, tz=ZoneInfo(self.timezone))
 
                             if net_series != "":
                               parsed_response["USAGE_RETURN"] = self.parse_usage_series(usage_data, ParseType.NET)

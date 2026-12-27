@@ -186,7 +186,7 @@ async def test_first_import_pending(coordinator, points):
 
 @pytest.mark.parametrize("timezone", ["America/Chicago"])
 async def test_month_start_uses_utility_timezone(coordinator, location, freezer):
-    """The gas request starts at the utility's midnight on the 1st."""
+    """The gas request starts at the utility's midnight on the 1st of the previous month."""
     freezer.move_to("2026-11-01T03:00:00+00:00")  # still October 31 in Chicago
     coordinator._insert_statistics = AsyncMock()
     coordinator.api.get_energy_data = AsyncMock(return_value=None)
@@ -194,7 +194,7 @@ async def test_month_start_uses_utility_timezone(coordinator, location, freezer)
     await coordinator._update_gas(location)
 
     start = coordinator.api.get_energy_data.call_args.kwargs["start_datetime"]
-    assert start.isoformat() == "2026-10-01T00:00:00-05:00"
+    assert start.isoformat() == "2026-09-01T00:00:00-05:00"
 
 
 async def test_no_gas_requests_without_gas_meter(coordinator, location, points):

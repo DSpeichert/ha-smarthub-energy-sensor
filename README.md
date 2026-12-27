@@ -117,7 +117,11 @@ The first import covers the last 90 days. To go back further, set **First day to
 
 If a location has a gas meter as well as electricity, its usage is imported too, in cubic feet (ft³). Utilities that report CCF, MCF or m³ are converted; gas reported in other units, such as therms, is skipped with a warning in the log.
 
-To add it to the Energy Dashboard, open the **Gas** section, add a gas source and select the hourly or daily gas usage statistic. There is also a sensor with the usage of the latest billing period SmartHub reports, which may not start on the 1st of the month.
+To add it to the Energy Dashboard, open the **Gas** section, add a gas source and select the hourly or daily gas usage statistic.
+
+Some gas meters are only read for the bill. For those, the total of each billing period is imported as the monthly gas usage statistic, recorded on the first day of the period. If SmartHub does not name the unit (the log mentions `UNITS`), choose the unit shown on your bill as **Gas unit** when adding or reconfiguring the integration.
+
+There is also a sensor with the usage of the latest billing period SmartHub reports, which may not start on the 1st of the month.
 
 ## 🔧 Configuration Options
 

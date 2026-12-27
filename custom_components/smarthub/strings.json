@@ -10,13 +10,15 @@
           "host": "SmartHub Host",
           "timezone": "Timezone for power company",
           "mfa_totp": "MFA TOTP Seed",
-          "history_start": "First day to import"
+          "history_start": "First day to import",
+          "gas_unit": "Gas unit"
         },
         "data_description": {
           "host": "e.g XXXXXX.smarthub.coop",
           "timezone": "Timezone for power company",
           "mfa_totp": "MFA TOTP Seed - only required if using MFA",
-          "history_start": "Only used for usage that has no history in Home Assistant yet. Defaults to 90 days ago. A long period can take several minutes to import."
+          "history_start": "Only used for usage that has no history in Home Assistant yet. Defaults to 90 days ago. A long period can take several minutes to import.",
+          "gas_unit": "Only needed if SmartHub does not name the unit (the log then mentions \"UNITS\"). Your bill shows it."
         }
       }
     },

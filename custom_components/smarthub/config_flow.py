@@ -14,6 +14,7 @@ from .const import (
   CONF_TIMEZONE,
   CONF_MFA_TOTP,
   CONF_HISTORY_START,
+  CONF_GAS_UNIT,
   MIN_POLL_INTERVAL,
   MAX_POLL_INTERVAL
 )
@@ -100,6 +101,17 @@ class SmartHubConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                ),
                vol.Required(CONF_POLL_INTERVAL, default=DEFAULT_POLL_INTERVAL): vol.All(vol.Coerce(int), vol.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL)),
                vol.Optional(CONF_HISTORY_START): DateSelector(),
+               vol.Optional(CONF_GAS_UNIT): SelectSelector(
+                 SelectSelectorConfig(
+                   options=[
+                     {"value": "CCF", "label": "CCF (100 ft³)"},
+                     {"value": "MCF", "label": "MCF (1,000 ft³)"},
+                     {"value": "FT3", "label": "ft³"},
+                     {"value": "M3", "label": "m³"},
+                   ],
+                   mode=SelectSelectorMode.DROPDOWN,
+                 )
+               ),
             }
         )
 

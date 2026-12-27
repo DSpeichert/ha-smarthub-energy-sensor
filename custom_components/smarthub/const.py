@@ -12,6 +12,7 @@ CONF_POLL_INTERVAL = "poll_interval"
 CONF_TIMEZONE = "timezone"
 CONF_MFA_TOTP = "mfa_totp"
 CONF_HISTORY_START = "history_start"
+CONF_GAS_UNIT = "gas_unit"
 
 # Default values
 DEFAULT_POLL_INTERVAL = 360  # 6 hour in minutes
@@ -26,6 +27,8 @@ SESSION_TIMEOUT = 300  # 5 minutes - force session refresh
 HISTORICAL_IMPORT_DAYS = 90 # number of days for initial import, unless a start date is set
 HOURLY_REQUEST_DAYS = 30 # longest period to request at once during the initial import
 DAILY_REQUEST_DAYS = 90
+MONTHLY_REQUEST_DAYS = 365
+MONTHLY_LOOKBACK_DAYS = 70 # covers the previous billing period, so the latest one can still be corrected
 
 # Sensor constants
 ENERGY_SENSOR_KEY = "current_energy_usage"
@@ -36,6 +39,7 @@ ATTR_LOCATION_ID = "location_id"
 LOCATION_KEY = "location"
 METER_NAME   = "meter_name"
 UNIT_KEY = "unit_of_measure"
+BILLING_ONLY_KEY = "billing_only"
 
 # List of supported services provided by the smarthub endpoint
 ELECTRIC_SERVICE = "electric"
