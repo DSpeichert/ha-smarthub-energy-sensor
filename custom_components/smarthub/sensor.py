@@ -12,7 +12,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import UnitOfEnergy, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
@@ -20,7 +20,7 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
-from homeassistant.util.unit_conversion import EnergyConverter
+from homeassistant.util.unit_conversion import EnergyConverter, VolumeConverter
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
@@ -51,6 +51,10 @@ from .exceptions import (
 from .const import (
     DOMAIN,
     ENERGY_SENSOR_KEY,
+    GAS_SENSOR_KEY,
+    ELECTRIC_INDUSTRY,
+    GAS_INDUSTRY,
+    UNIT_KEY,
     ATTR_LAST_READING_TIME,
     ATTR_ACCOUNT_ID,
     ATTR_LOCATION_ID,
@@ -60,6 +64,41 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Gas is stored in cubic feet, whichever volume unit the utility reports.
+GAS_UNIT_TO_CUBIC_FEET = {
+    "FT3": 1,
+    "CF": 1,
+    "CCF": 100,
+    "MCF": 1000,
+    "M3": 35.314666721,
+}
+
+
+def gas_to_cubic_feet(data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Convert parsed gas usage to cubic feet, or return None if there is nothing usable."""
+    if not data or not data.get("USAGE"):
+        return None
+
+    unit = str(data.get(UNIT_KEY)).upper()
+    factor = GAS_UNIT_TO_CUBIC_FEET.get(unit)
+    if factor is None:
+        _LOGGER.warning("Gas usage is reported in an unsupported unit, skipping it: %s", unit)
+        return None
+
+    return {
+        **data,
+        "USAGE": [
+            {**usage, "consumption": usage["consumption"] * factor}
+            for usage in data["USAGE"]
+        ],
+    }
+
+
+def is_daily_spaced(usage: list[Dict[str, Any]]) -> bool:
+    """Return True if every reading is at least a day apart (allowing for a DST change)."""
+    times = [reading["reading_time"].timestamp() for reading in usage]
+    return len(times) > 1 and all(b - a >= 23 * 3600 for a, b in zip(times, times[1:]))
 
 
 async def async_setup_entry(
@@ -90,6 +129,15 @@ async def async_setup_entry(
               location=last_consumption.get(LOCATION_KEY),
           )
       )
+      if last_consumption.get(LOCATION_KEY).has_gas:
+        entities.append(
+            SmartHubGasSensor(
+                coordinator=coordinator,
+                config_entry=config_entry,
+                config=config,
+                location=last_consumption.get(LOCATION_KEY),
+            )
+        )
 
     async_add_entities(entities)
     _LOGGER.debug(f"{len(entities)} SmartHub sensor entities added successfully")
@@ -159,6 +207,10 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
                 METER_NAME: data.get(METER_NAME, None)
               }
 
+            for location in locations:
+              if location.has_gas and location.id in entity_response:
+                entity_response[location.id][GAS_SENSOR_KEY] = await self._update_gas(location)
+
             return entity_response
 
         except SmartHubAuthenticationError as e:
@@ -174,24 +226,56 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Unexpected error: {e}") from e
 
 
+    async def _update_gas(self, location: SmartHubLocation) -> Optional[Dict[str, Any]]:
+        """Import gas statistics and return this month's usage.
+
+        A gas problem is logged and keeps the last value, so it never affects electricity.
+        """
+        previous = ((self.data or {}).get(location.id) or {}).get(GAS_SENSOR_KEY)
+        try:
+            await self._insert_statistics(location, Aggregation.HOURLY, GAS_INDUSTRY)
+            await self._insert_statistics(location, Aggregation.DAILY, GAS_INDUSTRY)
+
+            first_day_of_current_month = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            data = gas_to_cubic_feet(await self.api.get_energy_data(
+                location=location,
+                start_datetime=first_day_of_current_month,
+                aggregation=Aggregation.MONTHLY,
+                industry=GAS_INDUSTRY,
+            ))
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.warning("Could not update gas usage for location %s: %s", location, e)
+            return previous
+
+        if data is None:
+            return previous
+
+        return {
+            "value": data["USAGE"][-1]["consumption"],
+            ATTR_LAST_READING_TIME: data["USAGE"][-1]["reading_time"],
+            METER_NAME: data.get(METER_NAME),
+        }
+
     # https://github.com/tronikos/opower/ was used as a model for how to populate
     # hourly metrics when access to realtime information is not possible via
     # utility dashboards.
-    async def _insert_statistics(self, location, aggregation: Aggregation):
+    async def _insert_statistics(self, location, aggregation: Aggregation, industry: str = ELECTRIC_INDUSTRY):
         """Retrieve energy usage data asynchronously with retry logic. Always backfills the data overwriting the history based on the collection window."""
-        consumption_statistic_id = f"{DOMAIN}:smarthub_energy_sensor{aggregation.suffix}_{self.account_id}_{location.id}"
-        return_statistic_id = f"{DOMAIN}:smarthub_energy_return_sensor{aggregation.suffix}_{self.account_id}_{location.id}"
+        is_gas = industry == GAS_INDUSTRY
+        kind = "Gas" if is_gas else "Energy"
+        consumption_statistic_id = f"{DOMAIN}:smarthub_{kind.lower()}_sensor{aggregation.suffix}_{self.account_id}_{location.id}"
+        return_statistic_id = f"{DOMAIN}:smarthub_{kind.lower()}_return_sensor{aggregation.suffix}_{self.account_id}_{location.id}"
 
         consumption_unit_class = (
-            EnergyConverter.UNIT_CLASS
+            VolumeConverter.UNIT_CLASS if is_gas else EnergyConverter.UNIT_CLASS
         )
         consumption_unit = (
-            UnitOfEnergy.KILO_WATT_HOUR
+            UnitOfVolume.CUBIC_FEET if is_gas else UnitOfEnergy.KILO_WATT_HOUR
         )
         consumption_metadata = StatisticMetaData(
             mean_type=StatisticMeanType.NONE,
             has_sum=True,
-            name=f"{location.provider} SmartHub Energy {aggregation.label} Usage - {self.account_id} - {location.description}",
+            name=f"{location.provider} SmartHub {kind} {aggregation.label} Usage - {self.account_id} - {location.description}",
             source=DOMAIN,
             statistic_id=consumption_statistic_id,
             unit_class=consumption_unit_class, # required in 2025.11
@@ -201,7 +285,7 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
         return_metadata = StatisticMetaData(
             mean_type=StatisticMeanType.NONE,
             has_sum=True,
-            name=f"{location.provider} SmartHub Energy {aggregation.label} Return - {self.account_id} - {location.description}",
+            name=f"{location.provider} SmartHub {kind} {aggregation.label} Return - {self.account_id} - {location.description}",
             source=DOMAIN,
             statistic_id=return_statistic_id,
             unit_class=consumption_unit_class, # required in 2025.11
@@ -224,7 +308,17 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             start_datetime = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=HISTORICAL_IMPORT_DAYS)
 
             # Load read data for use in populating statistics
-            smarthub_data = await self.api.get_energy_data(location=location, aggregation=aggregation, start_datetime=start_datetime)
+            smarthub_data = await self.api.get_energy_data(location=location, aggregation=aggregation, start_datetime=start_datetime, industry=industry)
+            if is_gas:
+              smarthub_data = gas_to_cubic_feet(smarthub_data)
+
+            if not smarthub_data or not smarthub_data.get("USAGE"):
+              _LOGGER.warning("No %s data received from SmartHub API for location %s to populate historical %s stats", industry, location, aggregation.label)
+              return
+
+            if is_gas and aggregation == Aggregation.HOURLY and is_daily_spaced(smarthub_data["USAGE"]):
+              _LOGGER.warning("SmartHub returned daily gas readings for an hourly request, skipping them")
+              return
         else:
             _LOGGER.debug("Checking if data migration is needed for %s...", aggregation.label)
             migrated = False
@@ -259,11 +353,19 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             start_datetime = start_datetime - timedelta(days=2)
 
             _LOGGER.debug("Fetching %s statistics from %s", aggregation.label, start_datetime)
-            smarthub_data = await self.api.get_energy_data(location=location, start_datetime=start_datetime, aggregation=aggregation)
+            smarthub_data = await self.api.get_energy_data(location=location, start_datetime=start_datetime, aggregation=aggregation, industry=industry)
+            if is_gas:
+              smarthub_data = gas_to_cubic_feet(smarthub_data)
 
             if not smarthub_data or not smarthub_data.get("USAGE"):
               _LOGGER.warning("No data received from SmartHub API for location %s to populate historical %s stats", location, aggregation.label)
               # No new data to record in statatistics
+              return
+
+            # SmartHub sometimes answers an hourly request with a few daily zeros. Importing
+            # those would lower the running total and show up as a negative day.
+            if is_gas and aggregation == Aggregation.HOURLY and is_daily_spaced(smarthub_data["USAGE"]):
+              _LOGGER.warning("SmartHub returned daily gas readings for an hourly request, skipping them")
               return
 
             start = smarthub_data.get("USAGE")[0].get("reading_time")
@@ -286,7 +388,9 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
                         consumption_statistic_id,
                         return_statistic_id,
                     },
-                    aggregation.period,
+                    # Rows are looked up by their exact start. A "day" bucket starts at midnight in
+                    # Home Assistant's time zone, which counts a day twice if the utility's differs.
+                    "hour",
                     None,
                     {"sum"},
                 )
@@ -345,8 +449,8 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
 
         # If the location description is blank, use the meter name instead.
         if location.description == "":
-          consumption_metadata["name"]=f"{location.provider} SmartHub Energy {aggregation.label} Usage - {self.account_id} - {smarthub_data.get(METER_NAME, None)}"
-          return_metadata["name"]=f"{location.provider} SmartHub Energy {aggregation.label} Return - {self.account_id} - {smarthub_data.get(METER_NAME, None)}"
+          consumption_metadata["name"]=f"{location.provider} SmartHub {kind} {aggregation.label} Usage - {self.account_id} - {smarthub_data.get(METER_NAME, None)}"
+          return_metadata["name"]=f"{location.provider} SmartHub {kind} {aggregation.label} Return - {self.account_id} - {smarthub_data.get(METER_NAME, None)}"
 
         _LOGGER.info(
             "Adding %s statistics for %s",
@@ -453,3 +557,39 @@ class SmartHubEnergySensor(CoordinatorEntity, SensorEntity):
             "model": "Energy Monitor",
             "configuration_url": f"https://{host}",
         }
+
+
+class SmartHubGasSensor(SmartHubEnergySensor):
+    """Gas used this month, for a location that also has a gas meter."""
+
+    _attr_device_class = SensorDeviceClass.GAS
+    _attr_native_unit_of_measurement = UnitOfVolume.CUBIC_FEET
+    _attr_icon = "mdi:fire"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize the sensor."""
+        super().__init__(*args, **kwargs)
+        self._attr_unique_id = f"{self._config_entry.unique_id}_{self.location.id}_gas"
+        self._attr_name = f"{self.location.provider} SmartHub Gas Monthly Usage - {self._config.get('account_id', 'Unknown')} {self.location.description}"
+
+    @property
+    def _gas(self) -> Dict[str, Any]:
+        """Return the gas part of the coordinator data."""
+        return ((self.coordinator.data or {}).get(self.location.id) or {}).get(GAS_SENSOR_KEY) or {}
+
+    @property
+    def native_value(self) -> Optional[float]:
+        """Return the gas used this month."""
+        return self._gas.get("value")
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        """Return additional state attributes."""
+        attributes = {
+            ATTR_ACCOUNT_ID: self._config.get("account_id"),
+            ATTR_LOCATION_ID: self.location.id,
+        }
+        for key in (ATTR_LAST_READING_TIME, METER_NAME):
+            if self._gas.get(key):
+                attributes[key] = self._gas[key]
+        return attributes

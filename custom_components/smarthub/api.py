@@ -18,9 +18,13 @@ from .const import (
     RETRY_DELAY,
     SESSION_TIMEOUT,
     ELECTRIC_SERVICE,
+    ELECTRIC_INDUSTRY,
+    GAS_INDUSTRY,
+    GAS_SERVICES,
     SUPPORTED_SERVICES,
     FALLBACK_SERVICES,
     METER_NAME,
+    UNIT_KEY,
 )
 from .exceptions import (
     SmartHubAuthenticationError,
@@ -86,12 +90,14 @@ class SmartHubLocation():
         service: str,
         description: str,
         provider: str,
+        has_gas: bool = False,
     )  -> None:
         """Initialize the SmartHubLocation."""
         self.id = id
         self.service = service
         self.description = description
         self.provider = provider
+        self.has_gas = has_gas
 
     def __str__(self):
         return f"[SmartHubLocation: '{self.id}' '{self.service}' '{self.description}']"
@@ -179,12 +185,13 @@ class SmartHubAPI:
 
         return parsed_data
 
-    def parse_usage(self, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def parse_usage(self, data: Dict[str, Any], industry: str = ELECTRIC_INDUSTRY) -> Optional[Dict[str, Any]]:
         """
         Parse the JSON data and extract the last data point for usage.
 
         Args:
             data: The JSON data as a Python dictionary.
+            industry: The industry to read, for example ELECTRIC or GAS.
 
         Returns:
             A dictionary containing the "USAGE" with a list of parsed data and metadata, or an empty dictionary if not found.
@@ -198,13 +205,13 @@ class SmartHubAPI:
             if not isinstance(data, dict):
                 raise SmartHubDataError("Invalid data format: expected dictionary")
 
-            # Locate the "ELECTRIC" data
-            electric_data = data.get("data", {}).get("ELECTRIC", [])
-            if len(electric_data) == 0:
-              _LOGGER.warning("No ELECTRIC data found in response")
+            # Locate the data for the requested industry
+            industry_data = data.get("data", {}).get(industry, [])
+            if len(industry_data) == 0:
+              _LOGGER.warning("No %s data found in response", industry)
               _LOGGER.debug(data)
 
-            for entry in electric_data:
+            for entry in industry_data:
                 # Find the entry with type "USAGE"
                 if entry.get("type","") == "USAGE":
                     _LOGGER.debug("Usage: %s", entry)
@@ -239,6 +246,12 @@ class SmartHubAPI:
                         # NOTE - there must always be a FORWARD or NET meter - or the "USAGE" is not being returned.
                         if serie.get("name", "") == (net_series if net_series != "" else forward_series):
                             parsed_response[METER_NAME] = serie.get("name")
+                            # The meter's own unit is preferred: an entry without data reports KWH for every industry
+                            parsed_response[UNIT_KEY] = next(
+                              (meter["unitOfMeasure"] for meter in meters
+                               if meter.get("seriesId") == serie.get("name") and meter.get("unitOfMeasure")),
+                              entry.get("unitOfMeasure"),
+                            )
 
                             # Extract the last data point in the "data" array
                             usage_data = serie.get("data", [])
@@ -340,6 +353,10 @@ class SmartHubAPI:
                         service=ELECTRIC_SERVICE,
                         description=description,
                         provider=providerOrServiceDescription.get(electrical_provider,electrical_provider),
+                        has_gas=(
+                          GAS_INDUSTRY in entry.get("serviceLocationToIndustries", {}).get(locationID, [])
+                          or any(service in GAS_SERVICES for service in serviceDescription.get("services",[]))
+                        ),
                       )
                     )
 
@@ -504,7 +521,7 @@ class SmartHubAPI:
         except ClientError as e:
             raise SmartHubConnectionError(f"Connection error during User_data request: {e}") from e
 
-    async def get_energy_data(self, location, aggregation:Aggregation, start_datetime=None) -> Optional[Dict[str, Any]]:
+    async def get_energy_data(self, location, aggregation:Aggregation, start_datetime=None, industry: str = ELECTRIC_INDUSTRY) -> Optional[Dict[str, Any]]:
         """
         Retrieve energy usage data asynchronously with retry logic.
 
@@ -534,7 +551,7 @@ class SmartHubAPI:
             "includeDemand": False,
             "serviceLocationNumber": location.id,
             "accountNumber": self.account_id,
-            "industries": ["ELECTRIC"],
+            "industries": [industry],
             "startDateTime": str(start_timestamp),
             "endDateTime": str(end_timestamp),
         }
@@ -598,7 +615,7 @@ class SmartHubAPI:
                             return None
                     elif status == "COMPLETE":
                         _LOGGER.debug("Successfully retrieved energy data")
-                        return self.parse_usage(response_json)
+                        return self.parse_usage(response_json, industry)
                     else:
                         _LOGGER.warning("Unexpected status in response: %s", status)
                         return None

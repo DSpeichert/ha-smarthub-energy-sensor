@@ -109,6 +109,12 @@ In the Energy dashboard set the Grid Consumption entry to the "usage" statistic,
 - **Unit**: kWh (Kilowatt Hours)
 - **Icon**: Lightning bolt (mdi:lightning-bolt)
 
+## 🔥 Gas
+
+If a location has a gas meter as well as electricity, its usage is imported too, in cubic feet (ft³). Utilities that report CCF, MCF or m³ are converted; gas reported in other units, such as therms, is skipped with a warning in the log.
+
+To add it to the Energy Dashboard, open the **Gas** section, add a gas source and select the hourly or daily gas usage statistic. There is also a sensor with this month's usage.
+
 ## 🔧 Configuration Options
 
 By default, the integration will poll the SmartHub API every 6 hours. You can adjust this when re-configuring the integration to between 15-1440 minutes.
@@ -198,7 +204,7 @@ Contributions are welcome! Please follow these guidelines:
 
 - Data availability depends on your energy provider's SmartHub implementation
 - Update frequency is limited by the provider's data refresh rate
-- Currently supports electricity usage only (no gas or other utilities)
+- Supports electricity, and gas at a location that also has electricity (no water or other utilities)
 - Requires active SmartHub portal access
 
 
