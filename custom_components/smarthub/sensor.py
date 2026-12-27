@@ -232,7 +232,7 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
 
 
     async def _update_gas(self, location: SmartHubLocation) -> Optional[Dict[str, Any]]:
-        """Import gas statistics and return this month's usage.
+        """Import gas statistics and return the latest billing period's usage.
 
         A gas problem is logged and keeps the last value, so it never affects electricity.
         """
@@ -241,7 +241,9 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
             await self._insert_statistics(location, Aggregation.HOURLY, GAS_INDUSTRY)
             await self._insert_statistics(location, Aggregation.DAILY, GAS_INDUSTRY)
 
-            first_day_of_current_month = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            first_day_of_current_month = datetime.now(ZoneInfo(self.api.timezone)).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
+            )
             data = gas_to_cubic_feet(await self.api.get_energy_data(
                 location=location,
                 start_datetime=first_day_of_current_month,
@@ -565,7 +567,7 @@ class SmartHubEnergySensor(CoordinatorEntity, SensorEntity):
 
 
 class SmartHubGasSensor(SmartHubEnergySensor):
-    """Gas used this month, for a location that also has a gas meter."""
+    """Gas used in the latest billing period, for a location that also has a gas meter."""
 
     _attr_device_class = SensorDeviceClass.GAS
     _attr_native_unit_of_measurement = UnitOfVolume.CUBIC_FEET
@@ -584,7 +586,7 @@ class SmartHubGasSensor(SmartHubEnergySensor):
 
     @property
     def native_value(self) -> Optional[float]:
-        """Return the gas used this month."""
+        """Return the gas used in the latest billing period."""
         return self._gas.get("value")
 
     @property

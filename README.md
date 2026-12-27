@@ -113,7 +113,7 @@ In the Energy dashboard set the Grid Consumption entry to the "usage" statistic,
 
 If a location has a gas meter as well as electricity, its usage is imported too, in cubic feet (ft³). Utilities that report CCF, MCF or m³ are converted; gas reported in other units, such as therms, is skipped with a warning in the log.
 
-To add it to the Energy Dashboard, open the **Gas** section, add a gas source and select the hourly or daily gas usage statistic. There is also a sensor with this month's usage.
+To add it to the Energy Dashboard, open the **Gas** section, add a gas source and select the hourly or daily gas usage statistic. There is also a sensor with the usage of the latest billing period SmartHub reports, which may not start on the 1st of the month.
 
 ## 🔧 Configuration Options
 
